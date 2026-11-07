@@ -13,7 +13,7 @@ PLAYLIST = ["FILL_IN_track_id_1", "FILL_IN_track_id_2"]
 WEIGHTS = {
     "danceability": 1.0, "energy": 1.5, "valence": 1.2, "acousticness": 1.2,
     "instrumentalness": 1.0, "speechiness": 0.8, "liveness": 0.5,
-    "loudness": 1.0, "tempo": 0.8, "mode": 0.4, "key": 0.4,
+    "loudness": 1.0, "tempo": 0.8, "mode": 0.4
 }
 BLEND = 0.5  # 0 = score vs. nearest playlist song only, 1 = score vs. playlist average only
 
