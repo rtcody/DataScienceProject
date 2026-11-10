@@ -50,7 +50,15 @@ sil_score_table = pd.DataFrame(
             metrics.silhouette_score(x_scaled_sample, kmeans8.labels_),
             metrics.silhouette_score(x_scaled_sample, kmeans10.labels_),
             metrics.silhouette_score(x_scaled_sample, kmeans12.labels_)
-                            ]
+                            ],
+        'inertia' : [
+            kmeans2.inertia_,
+            kmeans4.inertia_,
+            kmeans6.inertia_,
+            kmeans8.inertia_,
+            kmeans10.inertia_,
+            kmeans12.inertia_
+                     ]
     }
 )
 
@@ -65,5 +73,11 @@ plt.xlabel('K Value')
 plt.ylabel('Silhouette Score')
 plt.show()
 
+plt.plot(sil_score_table['k'],sil_score_table['inertia'])
+plt.xticks(sil_score_table['k'])
+plt.title('Inertia for Different K Values')
+plt.xlabel('K Value')
+plt.ylabel('Inertia')
+plt.show()
 
 
