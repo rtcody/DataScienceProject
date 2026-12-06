@@ -1,0 +1,5 @@
+{
+  "metric": "manhattan",
+  "genre_weight": 4.0,
+  "log_skewed": true
+}

@@ -1,211 +1,227 @@
 """
 KNN song recommender.
 
-The Idea is that every song is a point in feature space. For each song on the
-playlist, find its K nearest neighbors, then let the playlist songs vote on
-candidates, the same majority-vote idea KNN uses for classification (Iris
-example), adapted to recommendation since we have no class labels to predict.
+I treat each song as a point in feature space. Give it one song and it returns
+the 10 closest songs. For a playlist, each song finds its neighbors and they vote
 
-Choices I picked are:
-  - Z-score standardization (StandardScaler): Churn comparison shows
-    KNN with K=1 jumps from 0.22 to 0.41 test AP just by z-normalizing, and the
-    KNN notebook explains why: big-range features (tempo, loudness) would
-    dominate the distance otherwise.
-  - Distance metric: Euclidean, Manhattan, or cosine (the three from Lecture 11),
-    picked on validation songs instead of guessed.
-  - Vote type: "uniform" = plain majority vote, "distance" = closer neighbors
-    count more (same two options as KNeighborsClassifier's `weights`).
-  - Choosing K: Start with a small K, plot the error rate, balance bias and
-    variance (from Lecture 11), done on a validation set and then evaluated ONCE on
-    a held-out test set
+Setup:
+  - I z-score scale the features so tempo and loudness don't dominate the distance
+  - I log transform the skewed features (speechiness, liveness, instrumentalness,
+    acousticness, duration)
+  - I added genre as one-hot columns with a weight (0 = audio only), since my
+    midpoint results showed audio features alone mixed genres.
+  - I tuned the distance metric (euclidean, manhattan, cosine from Lecture 11),, and
+    genre weight and log transform on the validation songs, then tested once on
+    the test songs using evaluation.py (srain/val/test idea as Assignments 4 and 5).
+  - Then I use = 10 since with one input song the top 10 is just its 10 nearest neighbors.
+
+How to use:
+    python src/knn_recommender.py              tune, test, compare to baselines
+    python src/knn_recommender.py <track_id>   top 10 for one song
+
+    knn = KNNRecommender.tuned(data.pool)      uses settings in results/knn_results/
+    knn.recommend(track_id)                    -> list of 10 track ids
 """
 
-import os
+import json
+import sys
+from itertools import product
 
 import numpy as np
 import pandas as pd
 from sklearn.neighbors import NearestNeighbors
 from sklearn.preprocessing import StandardScaler
 
-SEED = 42
+import evaluation
+from evaluation import (K, METRICS, RESULTS, describe, evaluate, load_eval_data, plot_results, save_results, success_target)
 
-DB = "spotify"
-TRACKS = "tracks"
-PAIRS = "pairs"
-ID_COL = "track_id"
-NAME_COL = "track_name"
-ARTIST_COL = "artist_name"
-PLAYLIST = ["FILL_IN_track_id_1", "FILL_IN_track_id_2"]
+ID_COL, NAME_COL, ARTIST_COL, GENRE_COL = "track_id", "track_name", "artist_name", "genre_l1"
 
-# same audio features metric_recommender.py uses, so the two models are compared fairly
-FEATURES = [
-    "danceability", "energy", "valence", "acousticness", "instrumentalness",
-    "speechiness", "liveness", "loudness", "tempo", "mode",
-]
+# same audio features clean_data.py keeps (and the other recommenders use)
+FEATURES = ["danceability", "energy", "loudness", "speechiness", "acousticness", "instrumentalness", "liveness", "valence", "tempo", "mode", "duration_ms"]
+SKEWED = ["speechiness", "liveness", "instrumentalness", "acousticness", "duration_ms"]
 
-# defaults; tune() below picks better values from validation songs
-N_NEIGHBORS = 25       # K = neighbors looked up per playlist song
-METRIC = "euclidean"   # "euclidean", "manhattan", or "cosine"
-VOTE = "distance"      # "distance" or "uniform"
-TOP_N = 10             # the proposal evaluates the top 10 recommendations
+# settings tried on the validation songs
+GRID = {
+    "metric": ["euclidean", "manhattan", "cosine"],
+    "genre_weight": [0.0, 0.5, 1.0, 2.0, 4.0],
+    "log_skewed": [False, True],
+}
+DEFAULT = {"metric": "manhattan", "genre_weight": 0.0, "log_skewed": False}  # midpoint pick
 
-
-def get_db():
-    from pymongo import MongoClient
-    uri = os.environ.get("MONGO_URI")
-    if not uri:
-        raise RuntimeError('Set MONGO_URI first, e.g.  export MONGO_URI="mongodb+srv://..."')
-    return MongoClient(uri)[DB]
-
-
-def load_tracks():
-    fields = {"_id": 0, ID_COL: 1, NAME_COL: 1, ARTIST_COL: 1, **{f: 1 for f in FEATURES}}
-    return pd.DataFrame(list(get_db()[TRACKS].find({}, fields)))
-
-
-def load_pairs():
-    """Playlist co-occurrence: each row means track_id_a and track_id_b share a playlist."""
-    fields = {"_id": 0, "track_id_a": 1, "track_id_b": 1}
-    return pd.DataFrame(list(get_db()[PAIRS].find({}, fields)))
+# everything this file saves goes in its own folder so it doesn't get mixed up with the other recommenders
+OUT_DIR = RESULTS / "knn_results"
+BEST_FILE = OUT_DIR / "knn_best.json"
 
 
 class KNNRecommender:
-    def __init__(self, df, n_neighbors=N_NEIGHBORS, metric=METRIC, vote=VOTE):
-        # clean_data.py already does this; kept as a safety net
-        df = df.drop_duplicates(subset=ID_COL).dropna(subset=FEATURES).reset_index(drop=True)
-        self.df = df
-        self.ids = df[ID_COL].to_numpy()
+    """recommend(song_id) -> list of the 10 most similar track ids (never the song itself)."""
+
+    def __init__(self, pool, metric=DEFAULT["metric"], genre_weight=DEFAULT["genre_weight"], log_skewed=DEFAULT["log_skewed"], k=K):
+        self.pool = pool.drop_duplicates(ID_COL).dropna(subset=FEATURES).reset_index(drop=True)
+        self.ids = self.pool[ID_COL].to_numpy()
         self.idx = {t: i for i, t in enumerate(self.ids)}
-        self.n_neighbors = n_neighbors
-        self.vote = vote
+        self.k = k
+        self.settings = {"metric": metric, "genre_weight": genre_weight, "log_skewed": log_skewed}
+        self._cache = {}
 
-        # Standardize every feature to mean 0, std 1 so they all count equally.
-        # This uses only audio features (no playlist info), so nothing from the
-        # evaluation pairs leaks into the scaler.
-        self.scaler = StandardScaler()
-        self.X = self.scaler.fit_transform(df[FEATURES].to_numpy(dtype=float))
-        self.set_metric(metric)
+        audio = self.pool[FEATURES].astype(float).copy()
+        if log_skewed:
+            # log pulls in long right tails so a few extreme songs don't stretch the scale
+            for f in SKEWED:
+                audio[f] = np.log(audio[f] + (1.0 if f == "duration_ms" else 0.01))
+        X = StandardScaler().fit_transform(audio)
 
-    def set_metric(self, metric):
-        # kd-tree speeds up lookups; it doesn't support cosine, so cosine uses brute force
-        algorithm = "brute" if metric == "cosine" else "kd_tree"
-        self.metric = metric
-        self.nn = NearestNeighbors(metric=metric, algorithm=algorithm).fit(self.X)
+        if genre_weight > 0:
+            # one column per genre; songs in different genres end up genre_weight farther apart
+            genres = pd.get_dummies(self.pool[GENRE_COL]).to_numpy(dtype=float)
+            X = np.hstack([X, genre_weight * genres])
+        self.X = X
 
-    def score(self, playlist_ids):
-        seed_idx = [self.idx[s] for s in playlist_ids if s in self.idx]
-        if not seed_idx:
-            raise ValueError("None of the playlist songs were found in the dataset.")
+        # brute force: exact, and fast enough for ~25k songs 
+        self.nn = NearestNeighbors(metric=metric, algorithm="brute").fit(X)
 
-        # ask for extra neighbors so we still have K left after removing the seeds themselves
-        n = min(self.n_neighbors + len(seed_idx), len(self.X))
-        dist, nbrs = self.nn.kneighbors(self.X[seed_idx], n_neighbors=n)
+    @classmethod
+    def tuned(cls, pool):
+        """Build with the best settings saved by the last tuning run (or DEFAULT if none)."""
+        settings = json.loads(BEST_FILE.read_text()) if BEST_FILE.exists() else DEFAULT
+        return cls(pool, **settings)
 
-        seeds = set(seed_idx)
-        votes = {}
+    def precompute(self, song_ids):
+        """Look up many songs in one batch (much faster than one at a time)."""
+        todo = [s for s in song_ids if s in self.idx and s not in self._cache]
+        if todo:
+            rows = [self.idx[s] for s in todo]
+            # +1 because a song's nearest neighbor is usually itself
+            _, nbrs = self.nn.kneighbors(self.X[rows], n_neighbors=self.k + 1)
+            for s, r, row in zip(todo, rows, nbrs):
+                self._cache[s] = [self.ids[j] for j in row if j != r][: self.k]
+
+    def recommend(self, song_id):
+        """One song in -> list of 10 recommended track ids out."""
+        if song_id not in self.idx:
+            return []  # unknown song: nothing to recommend (counts as a miss)
+        if song_id not in self._cache:
+            self.precompute([song_id])
+        return self._cache[song_id]
+
+    __call__ = recommend  # so the object itself can go straight into evaluate()
+
+    def recommend_playlist(self, song_ids, n_neighbors=25):
+        """Several songs in -> 10 out: each song's neighbors vote, closer ones count more."""
+        rows = [self.idx[s] for s in song_ids if s in self.idx]
+        if not rows:
+            raise ValueError("None of the playlist songs are in the song pool.")
+        dist, nbrs = self.nn.kneighbors(self.X[rows], n_neighbors=n_neighbors + len(rows))
+        seeds, votes = set(rows), {}
         for d_row, n_row in zip(dist, nbrs):
-            kept = [(d, j) for d, j in zip(d_row, n_row) if j not in seeds][: self.n_neighbors]
-            for d, j in kept:
-                weight = 1.0 if self.vote == "uniform" else 1.0 / (1.0 + d)
-                votes[j] = votes.get(j, 0.0) + weight
+            for d, j in zip(d_row, n_row):
+                if j not in seeds:
+                    votes[j] = votes.get(j, 0.0) + 1.0 / (1.0 + d)
+        top = sorted(votes, key=votes.get, reverse=True)[: self.k]
+        return [self.ids[j] for j in top]
 
-        # divide by playlist size so scores are comparable across playlists
-        return {j: v / len(seed_idx) for j, v in votes.items()}
-
-    def recommend(self, playlist_ids, k=TOP_N):
-        votes = self.score(playlist_ids)
-        top = sorted(votes.items(), key=lambda kv: -kv[1])[:k]
-        return [(self.ids[j], float(v)) for j, v in top]
+    def table(self, song_ids):
+        """Names and artists for a list of track ids (for printing a demo)."""
+        info = self.pool.set_index(ID_COL)
+        return info.loc[list(song_ids), [NAME_COL, ARTIST_COL, GENRE_COL]].reset_index()
 
 
-
-#----------------Choosing K, metric, and vote type----------------
-
-def build_cooccurrence(pairs):
-    """track_id -> set of track_ids it shares a playlist with."""
-    co = {}
-    for a, b in zip(pairs["track_id_a"], pairs["track_id_b"]):
-        co.setdefault(a, set()).add(b)
-        co.setdefault(b, set()).add(a)
-    return co
-
-
-def split_songs(co, val_frac=0.5, n_max=2000, seed=SEED):
-    """Split playlist songs into validation (for tuning) and test (touched once at the end).
-    Rylan's harness builds the official test set; this is only for picking K."""
-    songs = sorted(co)
-    order = np.random.default_rng(seed).permutation(len(songs))[: 2 * n_max]
-    cut = int(len(order) * val_frac)
-    return [songs[i] for i in order[:cut]], [songs[i] for i in order[cut:]]
-
-
-def hit_rate(rec, test_songs, co, k=TOP_N):
-    """Give the model one song; it's a hit if any of the top k shares a playlist with it
-    (the evaluation described in the proposal). Rylan's metrics are the official ones."""
-    hits, used = 0, 0
-    for s in test_songs:
-        if s not in rec.idx:
-            continue
-        recs = {t for t, _ in rec.recommend([s], k=k)}
-        hits += bool(recs & co.get(s, set()))
-        used += 1
-    return hits / used if used else float("nan")
-
-
-def tune(rec, val_songs, co, ks=(1, 3, 5, 10, 25, 50, 100, 200),
-         metrics=("euclidean", "manhattan", "cosine"), votes=("uniform", "distance")):
-    """Try every combination on the VALIDATION songs and return a results table."""
+def tune(data, grid=GRID):
+    """Try every combination of settings on the VALIDATION songs only."""
+    seeds = data.splits["val"]
     rows = []
-    for metric in metrics:
-        rec.set_metric(metric)
-        for vote in votes:
-            rec.vote = vote
-            for k in ks:
-                rec.n_neighbors = k
-                rows.append({"metric": metric, "vote": vote, "K": k,
-                             "hit_rate": hit_rate(rec, val_songs, co)})
+    for metric, gw, log_sk in product(grid["metric"], grid["genre_weight"], grid["log_skewed"]):
+        knn = KNNRecommender(data.pool, metric=metric, genre_weight=gw, log_skewed=log_sk)
+        knn.precompute(seeds)
+        scores = evaluate({"knn": knn.recommend}, data, splits=("val",)).iloc[0]
+        rows.append({"metric": metric, "genre_weight": gw, "log_skewed": log_sk,
+                     **{m: scores[m] for m in METRICS}})
+        print(f"  {metric:9s} genre_weight={gw:<3} log_skewed={str(log_sk):5s} "
+              f"hit_rate={scores.hit_rate:.4f} f1={scores.f1:.4f}")
     return pd.DataFrame(rows)
 
 
-def plot_tuning(results):
-    """Hit rate vs K for each metric/vote combo (like the error-rate plot in the KNN notebook)."""
+def plot_tuning(tuning, show=True):
+    """Figure: validation F1 for every setting tried."""
     import matplotlib.pyplot as plt
-    plt.figure(figsize=(10, 6))
-    for (metric, vote), g in results.groupby(["metric", "vote"]):
-        plt.plot(g["K"], g["hit_rate"], marker="o", label=f"{metric}, {vote}")
-    plt.xscale("log")
-    plt.title("Validation Hit Rate vs. K")
-    plt.xlabel("K (neighbors per playlist song)")
-    plt.ylabel(f"Hit rate @ {TOP_N}")
-    plt.legend()
-    plt.show()
+
+    fig, ax = plt.subplots(figsize=(9, 5.5))
+    colors = {"euclidean": "#1F77B4", "manhattan": "#FF7F0E", "cosine": "#2CA02C"}
+    for (metric, log_sk), g in tuning.groupby(["metric", "log_skewed"]):
+        ax.plot(g.genre_weight, g.f1, marker="o", color=colors[metric],
+                ls="--" if log_sk else "-",
+                label=f"{metric}{', log skewed features' if log_sk else ''}")
+    ax.set_title("KNN tuning: validation F1 by distance metric and genre weight")
+    ax.set_xlabel("Genre weight (0 = audio features only)")
+    ax.set_ylabel(f"F1 @ {K} (validation songs)")
+    ax.set_xticks(sorted(tuning.genre_weight.unique()))
+    ax.legend(fontsize=9)
+    ax.grid(alpha=0.3)
+    fig.tight_layout()
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    fig.savefig(OUT_DIR / "knn_tuning_val.png", dpi=200)
+    if show:
+        plt.show()
+    return fig
 
 
-def apply_best(rec, results):
-    best = results.loc[results["hit_rate"].idxmax()]
-    rec.set_metric(best["metric"])
-    rec.vote = best["vote"]
-    rec.n_neighbors = int(best["K"])
-    return best
+def demo(song_id, data):
+    knn = KNNRecommender.tuned(data.pool)
+    print("Input song:")
+    print(knn.table([song_id]).to_string(index=False))
+    recs = knn.recommend(song_id)
+    out = knn.table(recs)
+    out.index = range(1, len(out) + 1)
+    out["shares_a_playlist"] = [t in data.truth.get(song_id, ()) for t in recs]
+    print(f"\nTop {K} recommendations ({knn.settings}):")
+    print(out.drop(columns=ID_COL).to_string())
 
 
 if __name__ == "__main__":
-    tracks = load_tracks()
-    print(f"loaded {len(tracks):,} tracks")
-    rec = KNNRecommender(tracks)
+    data = load_eval_data()
 
-    co = build_cooccurrence(load_pairs())
-    val_songs, test_songs = split_songs(co)
-    print(f"{len(co):,} playlist songs -> {len(val_songs)} validation, {len(test_songs)} test")
+    if len(sys.argv) > 1:
+        demo(sys.argv[1], data)
+        sys.exit()
 
-    results = tune(rec, val_songs, co)
-    print(results.pivot_table(index="K", columns=["metric", "vote"], values="hit_rate").round(3))
-    print("best:", apply_best(rec, results).to_dict())
-    print("test hit rate (run once):", round(hit_rate(rec, test_songs, co), 3))
-    plot_tuning(results)
+    from baseline import BASELINES
 
-    # example: recommendations for one random playlist song
-    example = [val_songs[0]] if PLAYLIST[0].startswith("FILL_IN") else PLAYLIST
-    out = pd.DataFrame(rec.recommend(example), columns=[ID_COL, "score"])
-    out = out.merge(rec.df[[ID_COL, NAME_COL, ARTIST_COL]], on=ID_COL)
-    print(out[[NAME_COL, ARTIST_COL, ID_COL, "score"]].round(4))
+    # point the shared save_results / plot_results helpers at results/knn_results/
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    evaluation.RESULTS = OUT_DIR
+
+    describe(data)
+
+    # 1. tune on validation songs
+    print("Tuning on validation songs...")
+    tuning = tune(data)
+    save_results(tuning, "knn_tuning")
+    best = tuning.sort_values("f1", ascending=False).iloc[0]
+    settings = {"metric": best.metric, "genre_weight": float(best.genre_weight), "log_skewed": bool(best.log_skewed)}
+    BEST_FILE.write_text(json.dumps(settings, indent=2))
+    print(f"\nBest on validation (by F1): {settings}")
+
+    # 2. score once on the test songs, next to the baselines and the audio-only KNN
+    knn = KNNRecommender(data.pool, **settings)
+    audio_only = KNNRecommender(data.pool, metric=settings["metric"],
+                                log_skewed=settings["log_skewed"], genre_weight=0.0)
+    for model in (knn, audio_only):
+        model.precompute(data.splits["val"] + data.splits["test"])
+    models = {**BASELINES, "KNN (audio only)": audio_only.recommend, "KNN (tuned)": knn.recommend}
+    results = evaluate(models, data)
+    print(f"\n=== KNN vs baselines (top {K}) ===")
+    print(results.round(4).to_string())
+    save_results(results, "knn")
+
+    # 3. proposal's success criterion: 85% better than the best baseline on every metric
+    target = success_target(results, BASELINES)
+    test = results.loc["test"].loc["KNN (tuned)", METRICS]
+    print("\nSuccess check (test songs, target = 1.85 x best baseline):")
+    for m in METRICS:
+        print(f"  {m:9s} KNN {test[m]:.4f}  target {target[m]:.4f}  "
+              f"{'MET' if test[m] >= target[m] else 'not met'}")
+
+    plot_tuning(tuning, show=False)
+    plot_results(results, BASELINES, target, name="knn", show=False)
+    print(f"\nFigures and tables saved in {OUT_DIR}")
