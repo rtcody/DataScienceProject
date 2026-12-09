@@ -1,48 +1,47 @@
-
 import os
 import time
-from dataclasses import dataclass
-from functools import lru_cache
 from pathlib import Path
-
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-MONGO_URI = os.environ.get("MONGO_URI", "mongodb+srv://DataSciUser:myawesomepassword@datascience.9vazhde.mongodb.net/")
-K = 10              
-MIN_RELEVANT = 5   
-SPLIT_SEED = 42   
+
+K = 10
+MIN_RELEVANT = 5
+SPLIT_SEED = 42
 
 ROOT = Path(__file__).resolve().parent.parent
-CACHE = ROOT / "data" / "processed"
+LOCAL_COPY = ROOT / "data" / "processed"
 RESULTS = ROOT / "results"
 
 METRICS = ["hit_rate", "precision", "recall", "f1"]
 
-
-@dataclass
 class EvalData:
-    pool: pd.DataFrame
-    pairs: pd.DataFrame        
-    ids: np.ndarray          
-    truth: dict       
-    splits: dict            
-
+    def __init__(self, pool, pairs, ids, truth, splits):
+        self.pool = pool
+        self.pairs = pairs
+        self.ids = ids
+        self.truth = truth
+        self.splits = splits
 
 def load_data():
-    pool_file, pairs_file = CACHE / "db_tracks.csv", CACHE / "db_pairs.csv"
+    """Read the local CSV copy if it exists, otherwise download from MongoDB once."""
+    pool_file, pairs_file = LOCAL_COPY / "db_tracks.csv", LOCAL_COPY / "db_pairs.csv"
     if pool_file.exists() and pairs_file.exists():
         return pd.read_csv(pool_file), pd.read_csv(pairs_file)
+
     from pymongo import MongoClient
+    uri = os.environ.get("MONGO_URI")
+    if not uri:
+        raise RuntimeError("Set the MONGO_URI environment variable to download the data.")
     print("downloading from MongoDB (first run only, ~1 min)...")
-    db = MongoClient(MONGO_URI)["spotify"]
+    db = MongoClient(uri)["spotify"]
     pool = pd.DataFrame(list(db.tracks.find({}, {"_id": 0})))
     pairs = pd.DataFrame(list(db.pairs.find({}, {"_id": 0, "track_id_a": 1, "track_id_b": 1})))
-    CACHE.mkdir(parents=True, exist_ok=True)
+    LOCAL_COPY.mkdir(parents=True, exist_ok=True)
     pool.to_csv(pool_file, index=False)
     pairs.to_csv(pairs_file, index=False)
     return pool, pairs
-
 
 def build_truth(pairs):
     truth = {}
@@ -50,7 +49,6 @@ def build_truth(pairs):
         truth.setdefault(a, set()).add(b)
         truth.setdefault(b, set()).add(a)
     return truth
-
 
 def make_splits(ids, truth):
     eligible = sorted(t for t in ids if len(truth.get(t, ())) >= MIN_RELEVANT)
@@ -60,15 +58,22 @@ def make_splits(ids, truth):
         "test": [s for s, v in zip(eligible, is_val) if not v],
     }
 
-
-@lru_cache(maxsize=1)
 def load_eval_data():
+    """Call once per run and pass the result around."""
     pool, pairs = load_data()
+    if not pool.track_id.is_unique:
+        raise ValueError(f"{pool.track_id.duplicated().sum()} duplicate track_ids in pool")
     ids = pool.track_id.to_numpy()
+
+    # Only count playlist matches the models could actually recommend.
+    in_pool = pairs.track_id_a.isin(ids) & pairs.track_id_b.isin(ids)
+    if not in_pool.all():
+        print(f"dropped {(~in_pool).sum():,} pairs with a track not in the pool")
+    pairs = pairs[in_pool & (pairs.track_id_a != pairs.track_id_b)]
+
     truth = build_truth(pairs)
     splits = make_splits(ids, truth)
     return EvalData(pool, pairs, ids, truth, splits)
-
 
 def describe(data):
     eligible = data.splits["val"] + data.splits["test"]
@@ -78,21 +83,21 @@ def describe(data):
           f"avg {avg_truth:.0f} ground-truth songs per seed")
     print(f"expected random precision@{K} (math check): {avg_truth / (len(data.ids) - 1):.4f}\n")
 
-
-def score(recommend, seeds, truth, k=K):
+def score(recommend, seeds, truth):
+    """recommend(seed) -> list of track_ids. Averages the 4 metrics over all seeds."""
     rows = []
     for s in seeds:
-        recs = list(recommend(s))[:k]
+        recs = list(recommend(s))[:K]
         if s in recs:
             raise ValueError(f"recommender returned the seed itself ({s})")
         correct = truth[s]
         hits = sum(t in correct for t in recs)
-        p, r = hits / k, hits / len(correct)
+        p, r = hits / K, hits / len(correct)
         rows.append((hits > 0, p, r, 2 * p * r / (p + r) if hits else 0.0))
     return pd.DataFrame(rows, columns=METRICS).mean()
 
-
 def evaluate(recommenders, data, splits=("val", "test")):
+    """recommenders: {name: recommend function}. Returns one row per (split, model)."""
     rows = {}
     for split in splits:
         seeds = data.splits[split]
@@ -105,10 +110,9 @@ def evaluate(recommenders, data, splits=("val", "test")):
     results.index.names = ["split", "model"]
     return results
 
-
 def success_target(results, baselines, split="test", lift=0.85):
+    """Proposal's bar: 85% higher than the best baseline on each metric."""
     return (1 + lift) * results.loc[split].loc[list(baselines), METRICS].max()
-
 
 def save_results(results, name):
     RESULTS.mkdir(exist_ok=True)
@@ -118,8 +122,6 @@ def save_results(results, name):
 
 
 def plot_results(results, baselines, target=None, split="test", name="results", show=True):
-    import matplotlib.pyplot as plt
-
     df = results.loc[split]
     colors = ["#8C8C8C" if m in baselines else "#1F77B4" for m in df.index]
     labels = {"hit_rate": "Hit rate", "precision": "Precision", "recall": "Recall", "f1": "F1"}
