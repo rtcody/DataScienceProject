@@ -5,13 +5,15 @@ import pandas as pd
 import torch
 from torch import nn
 from sklearn.preprocessing import StandardScaler
-from evaluation import K, RESULTS, describe, load_eval_data, score
+import evaluation
+from evaluation import (K, RESULTS, describe, evaluate, load_eval_data, plot_results, save_results, score, success_target)
+from baseline import BASELINES
 
 # constants
 CORE_AUDIO = ["energy", "danceability", "valence", "acousticness", "tempo"]
 MORE_AUDIO = ["loudness", "instrumentalness", "speechiness", "liveness", "duration_ms", "mode"]
 POPULARITY = ["track_popularity"]
-LOG = {"duration_ms"}
+TIME = {"duration_ms"}
 SELECT_METRIC = "f1"
 CHECKPOINT = RESULTS / "autoencoder_best.pt"
 
@@ -62,7 +64,7 @@ def build_X(pool, cfg):
     if numeric:
         num = pool[numeric].astype(float)
         num = num.fillna(num.median())
-        for c in LOG & set(numeric):
+        for c in TIME & set(numeric):
             num[c] = np.log1p(num[c])
         parts.append(StandardScaler().fit_transform(num))
     if cfg["genre"]:
@@ -218,7 +220,7 @@ def search(data):
 tune_winner(best, data, epochs, every) trains the winner for longer, checking val
 every few epochs, and saves the best checkpoint to CHECKPOINT. Returns (config, score).
 """
-def tune_winner(best, data, epochs=200, every=10):
+def tune_winner(best, data, epochs=100, every=10):
     print(f"tune winner ({epochs} epochs)")
     cfg = dict(best)
     cfg["epochs"] = epochs
@@ -235,14 +237,35 @@ def tune_winner(best, data, epochs=200, every=10):
     return cfg, best_score
 
 """
-run_experiments() runs the search, then tunes the winner.
+run_experiments() runs the search, tunes the winner, then plots untrained vs before
+vs after tuning.
 """
 def run_experiments():
     data = load_eval_data()
     describe(data)
-    best, best_score = search(data)
-    best, best_score = tune_winner(best, data)
+    before, best_score = search(data)
+    best, best_score = tune_winner(before, data)
     print(f"\nbest val {SELECT_METRIC}: {best_score:.4f}\n{json.dumps(best, indent=4)}")
+
+    evaluation.RESULTS = RESULTS / "autoencoder_results"
+    evaluation.RESULTS.mkdir(parents=True, exist_ok=True)
+
+    untrained = dict(best)
+    untrained["epochs"] = 0
+    models = {
+        **BASELINES,
+        "Core audio only": AutoencoderRecommender(CONFIG).fit(data.pool, data.ids),
+        "Untrained": AutoencoderRecommender(untrained).fit(data.pool, data.ids),
+        "Autoencoder": AutoencoderRecommender.load(CHECKPOINT, data.pool, data.ids),
+    }
+    results = evaluate(models, data)
+    print("-------Autoencoder vs Baselines-------")
+    print(results)
+    save_results(results, "autoencoder")
+
+    target = success_target(results, BASELINES)
+    plot_results(results, BASELINES, target, name="autoencoder", show=False)
+    print(f"All plots saved to {evaluation.RESULTS}")
 
 
 if __name__ == "__main__":

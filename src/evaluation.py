@@ -98,9 +98,7 @@ def describe(data):
     eligible = data.splits["val"] + data.splits["test"]
     avg_truth = np.mean([len(data.truth[s]) for s in eligible])
     print(f"{len(data.ids):,} songs in pool | {len(eligible):,} seeds "
-          f"({len(data.splits['val']):,} val, {len(data.splits['test']):,} test) | "
-          f"avg {avg_truth:.0f} ground-truth songs per seed")
-    print(f"expected random precision@{K} (math check): {avg_truth / (len(data.ids) - 1):.4f}\n")
+          f"({len(data.splits['val']):,} val, {len(data.splits['test']):,} test)")
 
 """
 score(recommend, seeds, truth) calculates the evaluation metrics for a set of recommendations.

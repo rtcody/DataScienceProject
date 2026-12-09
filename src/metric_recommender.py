@@ -4,6 +4,9 @@ import pandas as pd
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import evaluation
+from evaluation import RESULTS, describe, evaluate, load_eval_data, plot_results, save_results, success_target
+from baseline import BASELINES
 
 MONGO_URI = "mongodb+srv://DataSciUser:myawesomepassword@datascience.9vazhde.mongodb.net/"
 LOCAL_DIR = os.environ.get("LOCAL_DIR", "data/processed")
@@ -193,22 +196,21 @@ def plot(table, path):
  
  
 if __name__ == "__main__":
-    tracks, pairs = load_data(RUN_METRICS)
-    rec = Recommender(tracks)
-    os.makedirs(OUT_DIR, exist_ok=True)
- 
-    if RUN_RECOMMEND:
-        try:
-            top = rec.recommend_table(PLAYLIST)
-            top.to_csv(os.path.join(OUT_DIR, "playlist_recommendations.csv"))
-            print("Top recommendations for your playlist:")
-            print(top)
-        except ValueError as e:
-            print(f"Skipping playlist recommendations: {e} Set PLAYLIST to real track IDs.")
- 
-    if RUN_METRICS:
-        table, lists = run_metrics(rec, pairs)
-        table.round(4).to_csv(os.path.join(OUT_DIR, "results.csv"))
-        lists.to_csv(os.path.join(OUT_DIR, "test_recommendations.csv"), index=False)
-        plot(table, os.path.join(OUT_DIR, "results.png"))
-        print(table.round(4))
+    data = load_eval_data()
+
+    evaluation.RESULTS = RESULTS / "metric_results"
+    evaluation.RESULTS.mkdir(parents=True, exist_ok=True)
+
+    describe(data)
+
+    rec = Recommender(data.pool)
+    metric_rec = lambda s: [t for t, _ in rec.recommend([s], K)] if s in rec.idx else []
+    models = {**BASELINES, "Metric": metric_rec}
+    results = evaluate(models, data)
+    print("-------Metric vs Baselines-------")
+    print(results)
+    save_results(results, "metric")
+
+    target = success_target(results, BASELINES)
+    plot_results(results, BASELINES, target, name="metric", show=False)
+    print(f"All plots saved to {evaluation.RESULTS}")
