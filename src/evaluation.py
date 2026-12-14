@@ -164,6 +164,7 @@ def plot_results(results, baselines, target=None, split="test", name="results", 
             top = max(top, target[col])
         ax.set_ylim(0, top * 1.2)
         ax.set_title(title)
+        ax.set_ylabel(title)
         ax.tick_params(axis="x", labelrotation=20 if len(df) > 4 else 0)
 
     fig.suptitle(f"{split.title()} seeds (top {K})", fontsize=13)
