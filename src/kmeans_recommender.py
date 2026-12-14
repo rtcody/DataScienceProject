@@ -12,6 +12,10 @@ from baseline import BASELINES
 # METRICS = ["hit_rate", "precision", "recall", "f1"]
 #RESULTS = ROOT / "results" // path to save results to 
 
+#To get graphs and run tests: python src/kmeans_recommender.py
+#To test on specific songs: python src/kmeans_recommender.py <track_id>
+
+
 FEATURES = ["danceability", "energy", "loudness", "speechiness", "acousticness",
             "instrumentalness", "liveness", "valence", "tempo", "mode", "duration_ms"]
 
@@ -24,13 +28,11 @@ TRACK_FEAT = 'track_name'
 
 SEED = 69
 
-NUM_CLUSTERS = 8 # number of clusters imma use for kmeans, might change later after testing
+NUM_CLUSTERS = 4 # number of clusters imma use for kmeans after testing
 
 #messing around with how much each feature matters in performance
 #increased tempo weight because usually what gives the song its vibe imo
-# got it to barely meet target for f1 and recall lol 
-#hit rate still not close to target
-
+#looks to give it a decent bump in performance
 FEATURE_WEIGHTS = {'danceability' : 1,
     'energy' : 1,
     'loudness' : 1,
@@ -44,8 +46,11 @@ FEATURE_WEIGHTS = {'danceability' : 1,
 
 
     }
+
+GENRE_WEIGHT = 4 # had biggest impact on performance on par w knn and gm, same weight for genre
+
 class KmeansRecommender: 
-    def __init__(self,songs):
+    def __init__(self,songs,num_clusters = NUM_CLUSTERS,genre_counted = True,genre_weight = GENRE_WEIGHT):
         #remove songs missing features and duplicates. resetting index as well.
         songs = songs.dropna(subset=FEATURES)
         songs = songs.drop_duplicates(ID_FEAT)
@@ -53,7 +58,6 @@ class KmeansRecommender:
 
         self.track_ids = self.songs[ID_FEAT].to_numpy()
         self.row_of_track = {}
-        self.genre_of_row = self.songs[GENRE_FEAT].to_numpy()
         #number all the tracks
         for row, track_id in enumerate(self.track_ids):
             self.row_of_track[track_id] = row
@@ -64,6 +68,9 @@ class KmeansRecommender:
         x = self.songs[FEATURES]
         self.scaled_feats = scaler.fit_transform(x)
 
+        if genre_weight > 0 and genre_counted: 
+            genres = pd.get_dummies(self.songs[GENRE_FEAT]).to_numpy()
+            self.scaled_feats = np.hstack([self.scaled_feats, genre_weight*genres])
 
         # Adjust weights
         for feat, weight in FEATURE_WEIGHTS.items():
@@ -73,7 +80,7 @@ class KmeansRecommender:
 
 
 
-        self.kmeans = KMeans(n_clusters=NUM_CLUSTERS, random_state=SEED, n_init =5)
+        self.kmeans = KMeans(n_clusters=num_clusters, random_state=SEED, n_init =5)
         self.kmeans =self.kmeans.fit(self.scaled_feats)
         self.cluster_of_row = self.kmeans.labels_
 
@@ -81,7 +88,7 @@ class KmeansRecommender:
         self.rows_in_cluster = {}
 
         #dict where key is the cluster and value are row of the songs in it
-        for c in range(NUM_CLUSTERS): 
+        for c in range(num_clusters): 
             self.rows_in_cluster[c] = np.flatnonzero(self.cluster_of_row == c)
 
     def cluster_canidates(self, cluster):
@@ -178,8 +185,18 @@ if __name__ == "__main__":
     describe(data)
 
     #score on val and test songs 
-    km = KmeansRecommender(data.pool)
-    models = { **BASELINES, 'Kmeans' : km.recommend}
+    km4nog = KmeansRecommender(data.pool,4,False)
+
+    km4 = KmeansRecommender(data.pool,4)
+    km8 = KmeansRecommender(data.pool,8)
+    km16 = KmeansRecommender(data.pool,16)
+
+    models = { **BASELINES, 
+              'Kmeans (k=4 No Genre)' : km4nog.recommend,
+              'Kmeans (k=4)' : km4.recommend,
+              'Kmeans (k=8)' : km8.recommend,
+              'Kmeans (k=16)' : km16.recommend
+              }
     results = evaluate(models,data)
     print('-------Kmeans vs Baselines-------')
     print(results)
