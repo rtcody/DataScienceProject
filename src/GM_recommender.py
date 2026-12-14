@@ -185,7 +185,7 @@ if __name__ == "__main__":
         print_recs(sys.argv[1], data)
         sys.exit()
 
-    #else evaluate kmean rec
+    #else evaluate gm rec
 
     evaluation.RESULTS = RESULTS / 'gm_results'
     evaluation.RESULTS.mkdir(parents=True, exist_ok=True)
