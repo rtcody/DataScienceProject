@@ -1,0 +1,11 @@
+{
+    "core_audio": true,
+    "more_audio": true,
+    "popularity": true,
+    "genre": true,
+    "artist_profile": true,
+    "genre_weight": 3.0,
+    "artist_weight": 5.0,
+    "components": 12,
+    "whiten": false
+}

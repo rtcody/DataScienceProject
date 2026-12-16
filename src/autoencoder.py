@@ -13,7 +13,6 @@ from baseline import BASELINES
 CORE_AUDIO = ["energy", "danceability", "valence", "acousticness", "tempo"]
 MORE_AUDIO = ["loudness", "instrumentalness", "speechiness", "liveness", "duration_ms", "mode"]
 POPULARITY = ["track_popularity"]
-TIME = {"duration_ms"}
 SELECT_METRIC = "f1"
 CHECKPOINT = RESULTS / "autoencoder_best.pt"
 
@@ -64,8 +63,6 @@ def build_X(pool, cfg):
     if numeric:
         num = pool[numeric].astype(float)
         num = num.fillna(num.median())
-        for c in TIME & set(numeric):
-            num[c] = np.log1p(num[c])
         parts.append(StandardScaler().fit_transform(num))
     if cfg["genre"]:
         genre = pd.get_dummies(pool["genre_l1"].fillna("unknown")).to_numpy(dtype=float)
