@@ -50,14 +50,11 @@ SEARCH = [
 COMPONENTS = [2, 4, 6, 8, 10, 12, 16, 20, 24]
 
 """
-numeric_block(pool, cols) fills missing values with the column median, logs the skewed
-columns, and standardizes every column to mean 0 and spread 1.
+numeric_block(pool, cols) fills missing values with the column median and standardizes every column to mean 0 and spread 1.
 """
 def numeric_block(pool, cols):
     num = pool[cols].astype(float)
     num = num.fillna(num.median())
-    for c in LOG_COLS.intersection(cols):
-        num[c] = np.log1p(num[c])
     return StandardScaler().fit_transform(num)
 
 """
