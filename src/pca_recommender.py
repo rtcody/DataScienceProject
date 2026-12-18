@@ -223,8 +223,7 @@ def run_experiments():
         "Core audio only": PCARecommender(CONFIG).fit(data.pool, data.ids),
         "PCA": final,
     }
-    results = evaluate(models, data, splits=("test",)).drop(columns="ms_per_seed")
-    print("-------PCA vs Baselines-------")
+    results = evaluate(models, data).drop(columns="ms_per_seed").loc[["test"]]
     print(results)
     print(f"PCA keeps {final.explained_variance():.1%} of the variance in {final.pca.n_components_} components")
     save_results(results, "pca")
