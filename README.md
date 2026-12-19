@@ -33,8 +33,8 @@ DataScienceProject/
 From the project root:
 
 ```
-pip install -r requirements.txt
-python src/clean_data.py
+pip install -r requirements.txt 
+python src/clean_data.py --Will download cleaned data from MongoDB rather than clean data.
 python src/baseline.py
 python src/autoencoder.py
 python src/pca_recommender.py
