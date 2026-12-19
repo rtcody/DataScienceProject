@@ -22,6 +22,9 @@ DataScienceProject/
 │   ├── metric_recommender.py  Metric recommender
 │   └── demo.py                console demo
 ├── requirements.txt
+├── .env
+├── SpotifyRecommenderPresentation.pdf
+├── CPTS475 Final Project Report.pdf
 └── README.md
 ```
 
