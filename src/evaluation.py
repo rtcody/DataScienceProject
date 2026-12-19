@@ -37,9 +37,8 @@ def load_data():
         return pd.read_csv(pool_file), pd.read_csv(pairs_file)
 
     from pymongo import MongoClient
-    uri = os.environ.get("MONGO_URI")
-    if not uri:
-        raise RuntimeError("MONGO_URI not set.")
+    READ_ONLY_URI = "mongodb+srv://reader:<password>@datascience.9vazhde.mongodb.net/"
+    uri = os.environ.get("MONGO_URI", READ_ONLY_URI)
     print("downloading from MongoDB")
     db = MongoClient(uri)["spotify"]
     pool = pd.DataFrame(list(db.tracks.find({}, {"_id": 0})))

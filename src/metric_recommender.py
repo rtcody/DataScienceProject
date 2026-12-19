@@ -19,8 +19,6 @@ ARTIST_COL = "artist_name"
 GENRE_COL = "genre_l1"
 POP_COL = "track_popularity"
  
-PLAYLIST = ["0oU8abbfuFb4VPaN24ZxaN","2AYEOC02WLhUiOoaig2SEH","5mkGfmJGFZpwK9nA5amOhv","3W2ZcrRsInZbjWylOi6KhZ","48S3Pfu533qMMgHXmV1ruh"]  # songs in your playlist
- 
 RUN_RECOMMEND = True   # print top 10 recommendations for PLAYLIST
 RUN_METRICS = True     # run hit rate / precision / recall / F1 against the baselines
 N_TEST = 1000          # number of starting songs for the metrics
