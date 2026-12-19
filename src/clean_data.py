@@ -3,12 +3,20 @@ from pymongo import MongoClient
 
 import numpy as np
 import pandas as pd
+import sys
 
 MONGO_URI = "mongodb+srv://DataSciUser:myawesomepassword@datascience.9vazhde.mongodb.net/"
 
 ROOT = Path(__file__).resolve().parent.parent
 RAW = ROOT / "data" / "features"
 OUT = ROOT / "data" / "processed"
+
+
+if not (RAW / "spotify_audio_features.csv").exists():
+    from evaluation import load_data
+    print("Kaggle files not found, downloading the cleaned data from MongoDB instead")
+    load_data()
+    sys.exit()
 
 FEATURES = ["danceability", "energy", "loudness", "speechiness", "acousticness",
             "instrumentalness", "liveness", "valence", "tempo", "mode", "duration_ms"]
