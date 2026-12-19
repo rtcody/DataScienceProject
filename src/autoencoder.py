@@ -14,7 +14,7 @@ CORE_AUDIO = ["energy", "danceability", "valence", "acousticness", "tempo"]
 MORE_AUDIO = ["loudness", "instrumentalness", "speechiness", "liveness", "duration_ms", "mode"]
 POPULARITY = ["track_popularity"]
 SELECT_METRIC = "f1"
-CHECKPOINT = RESULTS / "autoencoder_best.pt"
+CHECKPOINT = RESULTS / "autoencoder_results" / "autoencoder_best.pt"
 
 """
 CONFIG holds the default settings for our network, will be updated accordingly after expirements.
